@@ -49,6 +49,10 @@
   .attach-btn { background: #2b2c2f; color: #e3e3e3; border: none; border-radius: 50%; width: 36px; height: 36px; cursor: pointer; font-size: 18px; display: flex; align-items: center; justify-content: center; }
   textarea { flex: 1; background: transparent; border: none; color: #fff; font-family: inherit; font-size: 15px; resize: none; outline: none; max-height: 140px; padding: 6px 4px; }
   button.send { background: #a8c7fa; color: #062e6f; border: none; border-radius: 50%; width: 36px; height: 36px; font-weight: bold; cursor: pointer; font-size: 16px; display: flex; align-items: center; justify-content: center; }
+  button.send.stopping { background: #ef4444; color: #fff; }
+  #execBanner { display: none; max-width: 820px; margin: 0 auto 8px; background: #1e1f20; border: 1px solid #3c3d3f; border-radius: 12px; padding: 8px 14px; font-size: 13px; color: #a8c7fa; align-items: center; justify-content: space-between; }
+  #execBanner.active { display: flex; }
+  .stop-pill { background: #ef4444; color: #fff; border: none; border-radius: 8px; padding: 4px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -72,6 +76,10 @@
   </div>
   <div id="chat"></div>
   <footer>
+    <div id="execBanner">
+      <span>⏳ Executing on cloud server...</span>
+      <button class="stop-pill" onclick="stopRun()">■ Stop Generating</button>
+    </div>
     <div class="composer">
       <div class="top-row">
         <select id="act">
@@ -85,8 +93,8 @@
       <div class="bottom-row">
         <input type="file" id="fileInput" multiple style="display:none" onchange="handleFiles(this.files)">
         <button class="attach-btn" title="Attach image or file" onclick="document.getElementById('fileInput').click()">📎</button>
-        <textarea id="prm" rows="1" placeholder="Message Craft Anything, attach 📎, or paste an image (Ctrl+V)..." onpaste="handlePaste(event)" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send();}"></textarea>
-        <button class="send" onclick="send()">↑</button>
+        <textarea id="prm" rows="1" placeholder="Message Craft Anything, attach 📎, or paste image (Ctrl+V)..." onpaste="handlePaste(event)" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();handleActionBtn();}"></textarea>
+        <button id="actionBtn" class="send" title="Send" onclick="handleActionBtn()">↑</button>
       </div>
     </div>
   </footer>
@@ -94,7 +102,40 @@
 <script>
 let chats = JSON.parse(localStorage.getItem("craft_chats") || "[]");
 let currentId = null;
-let pendingFiles = [];
+let pendingFiles = new Array();
+let isRunning = false;
+let currentAbort = null;
+
+function setRunningState(running) {
+  isRunning = running;
+  const btn = document.getElementById("actionBtn");
+  const banner = document.getElementById("execBanner");
+  if (running) {
+    btn.textContent = "■";
+    btn.title = "Stop execution";
+    btn.classList.add("stopping");
+    banner.classList.add("active");
+  } else {
+    btn.textContent = "↑";
+    btn.title = "Send";
+    btn.classList.remove("stopping");
+    banner.classList.remove("active");
+  }
+}
+
+function handleActionBtn() {
+  if (isRunning) stopRun(); else send();
+}
+
+async function stopRun() {
+  if (currentAbort) { currentAbort.abort(); currentAbort = null; }
+  const u = document.getElementById("url").value.replace(/\/+$/, "");
+  const tok = document.getElementById("tok").value;
+  try {
+    await fetch(u + "/stop", { method: "POST", headers: { "Authorization": "Bearer " + tok } });
+  } catch (e) {}
+  setRunningState(false);
+}
 
 function saveChats() {
   localStorage.setItem("craft_chats", JSON.stringify(chats));
@@ -102,8 +143,11 @@ function saveChats() {
 }
 
 function newChat() {
+  if (isRunning) stopRun();
   currentId = Date.now().toString();
-  chats.unshift({ id: currentId, title: "New Chat", messages: [{ role: "ai", text: "Hi! Paste a screenshot (Ctrl+V), attach a file with 📎, or enter a website URL below." }] });
+  const intro = new Array();
+  intro.push({ role: "ai", text: "Hi! Paste a screenshot (Ctrl+V), attach a file with 📎, or enter a website URL below." });
+  chats.unshift({ id: currentId, title: "New Chat", messages: intro });
   saveChats();
   renderChat();
 }
@@ -128,7 +172,15 @@ function renderHistory() {
     const div = document.createElement("div");
     div.className = "hist-item" + (c.id === currentId ? " active" : "");
     div.onclick = () => loadChat(c.id);
-    div.innerHTML = `<span class="hist-title">${c.title}</span><button class="del-btn" onclick="deleteChat(event,'${c.id}')">×</button>`;
+    const span = document.createElement("span");
+    span.className = "hist-title";
+    span.textContent = c.title;
+    const del = document.createElement("button");
+    del.className = "del-btn";
+    del.textContent = "×";
+    del.onclick = (e) => deleteChat(e, c.id);
+    div.appendChild(span);
+    div.appendChild(del);
     list.appendChild(div);
   });
 }
@@ -150,7 +202,17 @@ function renderChat() {
       txt.textContent = m.text;
       div.appendChild(txt);
     } else {
-      if (m.steps) div.innerHTML += `<details class="steps"><summary>✓ Cloud steps (click to view)</summary><pre>${m.steps}</pre></details>`;
+      if (m.steps) {
+        const det = document.createElement("details");
+        det.className = "steps";
+        const sum = document.createElement("summary");
+        sum.textContent = m.done ? "✓ Finished cloud steps (click to view)" : "⚙️ Agent executing in cloud...";
+        const pre = document.createElement("pre");
+        pre.textContent = m.steps;
+        det.appendChild(sum);
+        det.appendChild(pre);
+        div.appendChild(det);
+      }
       const b = document.createElement("div");
       b.className = "bubble";
       b.textContent = m.text;
@@ -163,11 +225,11 @@ function renderChat() {
 
 function handlePaste(e) {
   const items = (e.clipboardData || e.originalEvent.clipboardData).items;
-  const pasted = [];
+  const pasted = new Array();
   for (const item of items) {
     if (item.kind === "file") {
       const f = item.getAsFile();
-      if (f) pasted.push(new File([f], f.name || `pasted-${Date.now()}.png`, { type: f.type }));
+      if (f) pasted.push(new File([f], f.name || ("pasted-" + Date.now() + ".png"), { type: f.type }));
     }
   }
   if (pasted.length) {
@@ -175,6 +237,7 @@ function handlePaste(e) {
     handleFiles(pasted);
   }
 }
+
 function handleFiles(fileList) {
   for (const f of fileList) {
     const isImg = f.type.startsWith("image/");
@@ -189,21 +252,28 @@ function renderAttachments() {
   pendingFiles.forEach((f, idx) => {
     const chip = document.createElement("div");
     chip.className = "att-chip";
-    chip.innerHTML = `<span>${f.isImg ? "🖼️" : "📄"} ${f.name}</span><button onclick="pendingFiles.splice(${idx},1);renderAttachments()">×</button>`;
+    const lbl = document.createElement("span");
+    lbl.textContent = (f.isImg ? "🖼️ " : "📄 ") + f.name;
+    const btn = document.createElement("button");
+    btn.textContent = "×";
+    btn.onclick = () => { pendingFiles.splice(idx, 1); renderAttachments(); };
+    chip.appendChild(lbl);
+    chip.appendChild(btn);
     box.appendChild(chip);
   });
 }
 
 async function ping() {
-  const u = document.getElementById("url").value.replace(/\/$/, "");
+  const u = document.getElementById("url").value.replace(/\/+$/, "");
   const dot = document.getElementById("dot");
   try {
     const r = await fetch(u + "/health");
     if (r.ok) dot.classList.add("ok"); else dot.classList.remove("ok");
-  } catch { dot.classList.remove("ok"); }
+  } catch (e) { dot.classList.remove("ok"); }
 }
 
 async function send() {
+  if (isRunning) return;
   const prmEl = document.getElementById("prm");
   const prompt = prmEl.value.trim();
   const target = document.getElementById("tgt").value.trim();
@@ -213,31 +283,40 @@ async function send() {
   const active = chats.find(c => c.id === currentId);
   if (active.title === "New Chat") active.title = (prompt || target || pendingFiles[0].name).slice(0, 28);
 
-  const u = document.getElementById("url").value.replace(/\/$/, "");
+  const u = document.getElementById("url").value.replace(/\/+$/, "");
   const tok = document.getElementById("tok").value;
 
-  const uploadedPaths = [];
-  const previews = [];
-  for (const item of pendingFiles) {
-    previews.push({ name: item.name, isImg: item.isImg, url: item.previewUrl });
-    const upRes = await fetch(u + "/upload", {
-      method: "POST",
-      headers: { "Authorization": "Bearer " + tok, "X-File-Name": encodeURIComponent(item.name) },
-      body: item.file
-    });
-    const upData = await upRes.json();
-    if (upData.path) uploadedPaths.push(upData.path);
+  setRunningState(true);
+  currentAbort = new AbortController();
+
+  const uploadedPaths = new Array();
+  const previews = new Array();
+  try {
+    for (const item of pendingFiles) {
+      previews.push({ name: item.name, isImg: item.isImg, url: item.previewUrl });
+      const upRes = await fetch(u + "/upload", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + tok, "X-File-Name": encodeURIComponent(item.name) },
+        body: item.file,
+        signal: currentAbort.signal
+      });
+      const upData = await upRes.json();
+      if (upData.path) uploadedPaths.push(upData.path);
+    }
+  } catch (e) {
+    setRunningState(false);
+    return;
   }
 
-  const userText = (target ? `[${target}]\n` : "") + prompt;
+  const userText = (target ? "[" + target + "]\n" : "") + prompt;
   active.messages.push({ role: "user", text: userText, previews });
-  pendingFiles = [];
+  pendingFiles = new Array();
   renderAttachments();
   prmEl.value = "";
   saveChats();
   renderChat();
 
-  const aiMsg = { role: "ai", text: "Thinking...", steps: "" };
+  const aiMsg = { role: "ai", text: "Executing query on cloud server...", steps: "", done: false };
   active.messages.push(aiMsg);
   renderChat();
 
@@ -245,7 +324,8 @@ async function send() {
     const r = await fetch(u + "/run", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok },
-      body: JSON.stringify({ action, target, prompt, files: uploadedPaths })
+      body: JSON.stringify({ action, target, prompt, files: uploadedPaths }),
+      signal: currentAbort.signal
     });
     const rd = r.body.getReader(), dc = new TextDecoder();
     let buf = "", startedAnswer = false;
@@ -262,17 +342,24 @@ async function send() {
         else if (msg.type === "answer") {
           if (!startedAnswer) { aiMsg.text = ""; startedAnswer = true; }
           aiMsg.text += msg.text;
-        } else if (msg.type === "done" && !startedAnswer) {
-          aiMsg.text = "Completed (click above to view cloud logs).";
+        } else if (msg.type === "done") {
+          aiMsg.done = true;
+          if (!startedAnswer) aiMsg.text = "Completed (click above to view cloud logs).";
         }
         renderChat();
       }
     }
+    aiMsg.done = true;
     saveChats();
   } catch (e) {
-    aiMsg.text = "Connection error: " + e.message;
+    aiMsg.done = true;
+    if (e.name === "AbortError") aiMsg.text += "\n\n[Stopped by user]";
+    else aiMsg.text = "Connection error: " + e.message;
     saveChats();
     renderChat();
+  } finally {
+    setRunningState(false);
+    currentAbort = null;
   }
 }
 
@@ -281,4 +368,3 @@ ping();
 </script>
 </body>
 </html>
-
